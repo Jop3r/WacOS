@@ -157,7 +157,13 @@ bool SelectIconRange(const Item& clicked) {
     auto anchor = std::find_if(g_items.begin(), g_items.end(), [](const Item& item) {
         return item.sel && item.col >= 0 && !item.stack && item.key == g_selectionAnchor;
     });
-    if (anchor == g_items.end()) return false;
+    if (anchor == g_items.end()) {
+        anchor = std::find_if(g_items.begin(), g_items.end(), [](const Item& item) {
+            return item.sel && item.col >= 0 && !item.stack;
+        });
+        if (anchor == g_items.end()) return false;
+        g_selectionAnchor = anchor->key;
+    }
     const auto first = std::pair{anchor->col, anchor->row};
     const auto last = std::pair{clicked.col, clicked.row};
     const auto low = (std::min)(first, last);
@@ -764,12 +770,13 @@ D2D1_RECT_F LabelBox(const Item& it) {
     D2D1_RECT_F c = ItemCell(it), ib = IconBox(it); float s = Sc();
     return D2D1::RectF(c.left + 3 * s, ib.bottom + LABEL_GAP * s, c.right - 3 * s, ib.bottom + (LABEL_GAP + LABEL_H) * s);
 }
-int HitClient(POINT p) {
+int HitClient(POINT p, bool rangeClick = false) {
     if (!IconesOn()) return -1;  // ícones ocultos: clique na mesa vazia
     for (int i = (int)g_items.size() - 1; i >= 0; i--) {
         auto& it = g_items[i];
         if (it.col < 0) continue;
         D2D1_RECT_F a = IconBox(it), b = LabelBox(it); float s = Sc();
+        if (rangeClick && p.x >= b.left && p.x < b.right && p.y >= a.top && p.y < b.bottom) return i;
         if ((p.x >= a.left - 4 * s && p.x < a.right + 4 * s && p.y >= a.top - 2 * s && p.y < a.bottom + 2 * s) ||
             (p.x >= b.left + 6 * s && p.x < b.right - 6 * s && p.y >= b.top && p.y < b.bottom)) return i;
     }
@@ -1568,7 +1575,7 @@ LRESULT CALLBACK DeskProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (!primary) return 0;
         const bool ctrl = (w & MK_CONTROL) != 0;
         const bool shift = (w & MK_SHIFT) != 0;
-        int i = HitClient(p);
+        int i = HitClient(p, shift && !ctrl);
         if (i >= 0 && g_items[i].stack) { ToggleStack(i); Redraw(); return 0; }  // pilha: um clique abre/fecha
         if (i >= 0) {
             auto& item = g_items[i];
@@ -1581,7 +1588,9 @@ LRESULT CALLBACK DeskProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 }
                 g_selectionAnchor = item.sel ? item.key : L"";
             }
-            g_press = i; g_pressPt = p; g_pressModified = ctrl || shift;
+            // Shift selects on press. Small pointer movement must not start a drag.
+            if (shift && !ctrl) { g_press = -1; Redraw(); return 0; }
+            g_press = i; g_pressPt = p; g_pressModified = ctrl;
         } else {
             if (!ctrl) g_selectionAnchor.clear();
             g_bandOrig.clear();
@@ -1645,6 +1654,7 @@ LRESULT CALLBACK DeskProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_CAPTURECHANGED: if (g_band) { g_band = false; Redraw(); } return 0;
     case WM_LBUTTONDBLCLK: {
+        if (w & MK_SHIFT) return SendMessageW(h, WM_LBUTTONDOWN, w, l);
         if (!primary) return 0;
         POINT p{ (short)LOWORD(l), (short)HIWORD(l) };
         int i = HitClient(p);
