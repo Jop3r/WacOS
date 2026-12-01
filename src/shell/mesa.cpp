@@ -150,7 +150,25 @@ float g_tfScale = 0;
 ID2D1SolidColorBrush* g_br = nullptr;
 
 // interação
-int g_press = -1; POINT g_pressPt{}; bool g_pressCtrl = false;
+int g_press = -1; POINT g_pressPt{}; bool g_pressModified = false;
+std::wstring g_selectionAnchor;
+
+bool SelectIconRange(const Item& clicked) {
+    auto anchor = std::find_if(g_items.begin(), g_items.end(), [](const Item& item) {
+        return item.sel && item.col >= 0 && !item.stack && item.key == g_selectionAnchor;
+    });
+    if (anchor == g_items.end()) return false;
+    const auto first = std::pair{anchor->col, anchor->row};
+    const auto last = std::pair{clicked.col, clicked.row};
+    const auto low = (std::min)(first, last);
+    const auto high = (std::max)(first, last);
+    // Follow the desktop grid: top to bottom, then from right to left.
+    for (auto& item : g_items) {
+        const auto position = std::pair{item.col, item.row};
+        item.sel = item.col >= 0 && !item.stack && low <= position && position <= high;
+    }
+    return true;
+}
 bool g_band = false; POINT g_bandA{}, g_bandB{};
 std::vector<bool> g_bandOrig;
 bool g_dragSrc = false; int g_dragAnchor = -1;
@@ -1548,14 +1566,24 @@ LRESULT CALLBACK DeskProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (g_edit) EndEdit(true);
         SetFocus(h);
         if (!primary) return 0;
-        bool ctrl = (w & MK_CONTROL) != 0;
+        const bool ctrl = (w & MK_CONTROL) != 0;
+        const bool shift = (w & MK_SHIFT) != 0;
         int i = HitClient(p);
         if (i >= 0 && g_items[i].stack) { ToggleStack(i); Redraw(); return 0; }  // pilha: um clique abre/fecha
         if (i >= 0) {
-            if (ctrl) g_items[i].sel = !g_items[i].sel;
-            else if (!g_items[i].sel) { for (auto& it : g_items) it.sel = false; g_items[i].sel = true; }
-            g_press = i; g_pressPt = p; g_pressCtrl = ctrl;
+            auto& item = g_items[i];
+            const bool range = !ctrl && shift && SelectIconRange(item);
+            if (!range) {
+                if (ctrl) item.sel = !item.sel;
+                else if (shift || !item.sel) {
+                    for (auto& it : g_items) it.sel = false;
+                    item.sel = true;
+                }
+                g_selectionAnchor = item.sel ? item.key : L"";
+            }
+            g_press = i; g_pressPt = p; g_pressModified = ctrl || shift;
         } else {
+            if (!ctrl) g_selectionAnchor.clear();
             g_bandOrig.clear();
             for (auto& it : g_items) { if (!ctrl) it.sel = false; g_bandOrig.push_back(it.sel); }
             g_band = true; g_bandA = g_bandB = p;
@@ -1609,7 +1637,7 @@ LRESULT CALLBACK DeskProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         // aberto: pausava o papel de parede e parava de repassar o mouse para ele (17/11/2026)
         if (g_live && g_band && std::abs(g_bandB.x - g_bandA.x) < 4 && std::abs(g_bandB.y - g_bandA.y) < 4)
             if (HWND pm = FindWindowW(L"Progman", nullptr)) SetForegroundWindow(pm);
-        if (g_press >= 0 && !g_pressCtrl) { for (int i = 0; i < (int)g_items.size(); i++) g_items[i].sel = i == g_press; }
+        if (g_press >= 0 && !g_pressModified) { for (int i = 0; i < (int)g_items.size(); i++) g_items[i].sel = i == g_press; }
         g_press = -1;
         if (g_band) { g_band = false; Redraw(); }
         Redraw();
@@ -1658,8 +1686,8 @@ LRESULT CALLBACK DeskProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case VK_F2: if (!sel.empty()) BeginEditAt(sel[0]); return 0;
         case VK_DELETE: DeleteSelection(shift); return 0;
         case VK_F5: Reload(); return 0;
-        case VK_ESCAPE: for (auto& it : g_items) it.sel = false; Redraw(); return 0;
-        case 'A': if (ctrl) { for (auto& it : g_items) it.sel = true; Redraw(); } return 0;
+        case VK_ESCAPE: g_selectionAnchor.clear(); for (auto& it : g_items) it.sel = false; Redraw(); return 0;
+        case 'A': if (ctrl) { g_selectionAnchor.clear(); for (auto& it : g_items) it.sel = true; Redraw(); } return 0;
         case 'C': case 'X': if (ctrl && !sel.empty()) { std::wstring f; auto ps = SelPaths(-1, &f); ctxmenu::InvokeVerb(h, f, ps, w == 'C' ? "copy" : "cut"); } return 0;
         case 'V': if (ctrl) ctxmenu::InvokeVerb(DonoOperacoes(), g_userDesk, {}, "paste"); return 0;
         case 'N': if (ctrl && shift) { POINT cl{ 0, 0 }; GetCursorPos(&cl); cl.x -= mon->r.left; cl.y -= mon->r.top; NewFolder(cl); } return 0;
