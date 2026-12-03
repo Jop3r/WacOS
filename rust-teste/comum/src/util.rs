@@ -263,24 +263,36 @@ pub fn clipboard_get_text(owner: HWND) -> Option<String> {
 
 /// Miniatura do Shell (IShellItemImageFactory) em BGRA (alfa 255): a capa de um .mp3, a foto, o ícone
 pub fn shell_thumbnail(path: &str, size: i32, flags: windows::Win32::UI::Shell::SIIGBF) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::UI::Shell::*;
+    let p = wz(path);
+    let factory = unsafe { SHCreateItemFromParsingName(pc(&p), None).ok()? };
+    shell_image_pixels(&factory, size, flags)
+}
+
+pub fn shell_image_pixels(
+    factory: &windows::Win32::UI::Shell::IShellItemImageFactory,
+    size: i32,
+    flags: windows::Win32::UI::Shell::SIIGBF,
+) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::*;
-    use windows::Win32::UI::Shell::*;
     unsafe {
-        let p = wz(path);
-        let f: IShellItemImageFactory = SHCreateItemFromParsingName(pc(&p), None).ok()?;
-        let hb = f.GetImage(SIZE { cx: size, cy: size }, flags).ok()?;
+        let hb = factory.GetImage(SIZE { cx: size, cy: size }, flags).ok()?;
         let mut bm = BITMAP::default();
-        GetObjectW(hb, std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
+        let read = GetObjectW(hb, std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
+        if read == 0 || bm.bmWidth <= 0 || bm.bmHeight == 0 {
+            let _ = DeleteObject(hb);
+            return None;
+        }
         let (w_, h_) = (bm.bmWidth as u32, bm.bmHeight.unsigned_abs());
         let mut bi = BITMAPINFO::default();
         bi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w_ as i32, biHeight: -(h_ as i32), biPlanes: 1, biBitCount: 32, ..Default::default() };
         let mut px = vec![0u8; (w_ * h_ * 4) as usize];
         let dc = GetDC(None);
-        GetDIBits(dc, hb, 0, h_, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
+        let scanlines = GetDIBits(dc, hb, 0, h_, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
         ReleaseDC(None, dc);
         let _ = DeleteObject(hb);
-        Some((w_, h_, px))
+        (scanlines == h_ as i32).then_some((w_, h_, px))
     }
 }
 

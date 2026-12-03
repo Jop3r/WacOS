@@ -413,10 +413,23 @@ pub fn push(title: &str, b: Builder) {
     a().scroll_target = 0.0;
     invalidate();
 }
+/// como push, mas o título é um nome do Windows (aplicativo): nunca passa pelo idioma
+pub fn push_raw(title: &str, b: Builder) {
+    push(&format!("{RAW_TITLE}{title}"), b);
+}
 pub fn select_side_id(id: &str) {
     let i = sidebar_index_for(id);
     if i >= 0 {
         select_side(i as usize);
+    }
+}
+/// marca um título que vem do Windows (nome de aplicativo) e não é chave de idioma
+const RAW_TITLE: char = '\u{1}';
+/// traduz, mas respeita o marcador: nomes de aplicativos são desenhados como vieram
+fn localized(s: &str) -> String {
+    match s.strip_prefix(RAW_TITLE) {
+        Some(raw) => raw.to_string(),
+        None => tr(s),
     }
 }
 /// todo texto das páginas passa por aqui: o idioma (Geral > Idioma) se aplica no desenho
@@ -424,14 +437,21 @@ pub fn text(c: &Ctx, s: &str, r: RectF, tf: &IDWriteTextFormat, cor: Cor) {
     if s.is_empty() {
         return;
     }
+    text_raw(c, &localized(s), r, tf, cor);
+}
+/// texto que NUNCA passa pelo idioma (nomes de aplicativos vindos do Windows)
+pub fn text_raw(c: &Ctx, s: &str, r: RectF, tf: &IDWriteTextFormat, cor: Cor) {
+    if s.is_empty() {
+        return;
+    }
     unsafe {
         c.br.SetColor(&cor);
-        c.rt.DrawText(&w(&tr(s)), tf, &r, &c.br, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
+        c.rt.DrawText(&w(s), tf, &r, &c.br, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
     }
 }
 pub fn text_width(s: &str, tf: &IDWriteTextFormat) -> f32 {
     unsafe {
-        let Ok(l) = dw().CreateTextLayout(&w(&tr(s)), tf, 4000.0, 100.0) else { return 0.0 };
+        let Ok(l) = dw().CreateTextLayout(&w(&localized(s)), tf, 4000.0, 100.0) else { return 0.0 };
         let mut m = DWRITE_TEXT_METRICS::default();
         let _ = l.GetMetrics(&mut m);
         m.widthIncludingTrailingWhitespace
@@ -439,7 +459,7 @@ pub fn text_width(s: &str, tf: &IDWriteTextFormat) -> f32 {
 }
 fn text_height(s: &str, tf: &IDWriteTextFormat, width: f32) -> f32 {
     unsafe {
-        let Ok(l) = dw().CreateTextLayout(&w(&tr(s)), tf, width.max(10.0), 4000.0) else { return 0.0 };
+        let Ok(l) = dw().CreateTextLayout(&w(&localized(s)), tf, width.max(10.0), 4000.0) else { return 0.0 };
         let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         let mut m = DWRITE_TEXT_METRICS::default();
         let _ = l.GetMetrics(&mut m);
@@ -599,6 +619,10 @@ fn load_pixels(path: &str, max_px: u32) -> Option<(u32, u32, Vec<u8>)> {
             }
         }
     }
+    decode_image_pixels(path, max_px)
+}
+
+fn decode_image_pixels(path: &str, max_px: u32) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let p = wz(path);
@@ -895,6 +919,13 @@ fn rolo_px() -> f32 {
 }
 
 // ================= Navegação
+fn refresh_page(title: &str) {
+    if a().page.title == title {
+        show_page();
+        invalidate();
+    }
+}
+
 fn show_page() {
     if a().hist_at < 0 {
         return;
@@ -1192,12 +1223,16 @@ fn slider_track(r: &Row, row: RectF) -> RectF {
     let small = a().f.small.clone();
     let gw = |s: &str| if s.is_empty() { 0.0 } else if s.encode_utf16().next().unwrap_or(0) >= 0xE000 { 22.0 } else { text_width(s, &small) + 10.0 };
     let (max_w, min_w) = (gw(&r.max_glyph), gw(&r.min_glyph));
-    let right = row.right - 12.0 - max_w;
+    let right = row.right - 12.0 - max_w - if r.value.is_some() { 48.0 } else { 0.0 };
     let w_ = 240f32.min((row.right - row.left) * 0.5);
     let mut left = right - w_;
     let label_end = row.left + 10.0 + text_width(&r.label, &a().f.body) + 16.0; // o rótulo nunca fica embaixo do slider
     if left - min_w < label_end {
-        left = label_end + min_w;
+        left = if r.value.is_some() {
+            (label_end + min_w).min(right - 58.0)
+        } else {
+            label_end + min_w
+        };
     }
     let cy = if r.has_def { row.top + a().m.row_h / 2.0 } else { (row.top + row.bottom) / 2.0 };
     rf(left, cy - 2.0, right, cy + 2.0)
@@ -1435,6 +1470,10 @@ fn draw_row(c: &Ctx, r: &Row, rr_: RectF, gi: usize, ri: usize) {
                 let t = slider_track(r, rr_);
                 a().hits.push(hit(H::Slider, rf(t.left - 10.0, rr_.top, t.right + 10.0, rr_.bottom), gi_, ri_));
                 right = t.left - 30.0;
+                if let Some(value) = &r.value {
+                    let offset = if r.max_glyph.is_empty() { 8.0 } else { 30.0 };
+                    text(c, &value(), rf(t.right + offset, rr_.top, rr_.right - 8.0, rr_.bottom), &c.note_center, tx2);
+                }
             }
             Kind::Link => {
                 draw_chevron_right(c, right - 3.0, cy, c.text3);
@@ -1885,7 +1924,8 @@ fn leo_row(c: &Ctx, r: &Row, rr_: RectF, x0: f32, col_x: f32, gi: usize, ri: usi
             Kind::Slider => {
                 right_label();
                 let v = slider_value(r);
-                let tr_ = rf(col_x + 8.0, cy - 2.5, (rr_.right - 20.0).min(col_x + 268.0), cy + 2.5);
+                let extra = if r.value.is_some() { 43.0 } else { 0.0 };
+                let tr_ = rf(col_x + 8.0, cy - 2.5, (rr_.right - 20.0 - extra).min(col_x + 268.0).max(col_x + 26.0), cy + 2.5);
                 leo_fill(c, tr_, 2.5, &[(0.0, col(0.55, 0.55, 0.55, 1.0)), (1.0, col(0.82, 0.82, 0.82, 1.0))]);
                 stroke_rr(c, tr_, 2.5, col(0.0, 0.0, 0.0, 0.3), 0.8);
                 let kx = tr_.left + v * (tr_.right - tr_.left);
@@ -1895,6 +1935,9 @@ fn leo_row(c: &Ctx, r: &Row, rr_: RectF, x0: f32, col_x: f32, gi: usize, ri: usi
                 c.rt.DrawEllipse(&ell(pt(kx, cy), 7.5, 7.5), &c.br, 1.0, None);
                 if r.min_glyph.encode_utf16().next().map(|x| x < 0xE000).unwrap_or(false) {
                     text(c, &r.min_glyph, rf(col_x - 60.0, cy + 6.0, col_x + 60.0, cy + 20.0), &lf_sc, gray);
+                }
+                if let Some(value) = &r.value {
+                    text(c, &value(), rf(tr_.right + 8.0, cy - 10.0, tr_.right + 49.0, cy + 10.0), &lf_sc, gray);
                 }
                 detail(col_x);
                 a().hits.push(hit(H::Slider, rf(tr_.left - 10.0, cy - 10.0, tr_.right + 10.0, cy + 10.0), gi_, ri_)); // slider_to tira 10 de cada lado
@@ -2022,7 +2065,7 @@ fn render_leopard(rt: &ID2D1RenderTarget) {
         leopard::metal(rt, rf(0.0, 0.0, sw, tool_h), a().win_active, false, true, 0.0);
     }
     let lf_t = a().f.lf_t.clone();
-    let title = if all { tr("Preferências do Sistema") } else { tr(&a().page.title) };
+    let title = if all { tr("Preferências do Sistema") } else { a().page.title.clone() };
     leo_text(&c, &title, rf(80.0, 0.0, sw - 80.0, 22.0), &lf_t, col(0.0, 0.0, 0.0, if a().win_active { 0.85 } else { 0.45 }), true);
     let on = semaforo::pick([col(1.0, 0.373, 0.341, 1.0), col(0.996, 0.737, 0.18, 1.0), col(0.157, 0.784, 0.251, 1.0)], semaforo::Kind::Fill);
     for k in 0..3 {

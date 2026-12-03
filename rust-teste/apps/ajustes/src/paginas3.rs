@@ -751,32 +751,51 @@ pub fn fundo() -> Page {
 }
 
 // ================= Notificações
+#[path = "notificacoes.rs"]
+mod notif;
+
 pub fn notificacoes() -> Page {
     let mut p = Page::default();
     const KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications";
-    p.groups.push(g0(vec![toggle("Permitir notificações", || {
-        let (mut v, mut cb) = (1u32, 4u32);
-        let k = wz(KEY);
-        unsafe {
-            let _ = RegGetValueW(HKEY_CURRENT_USER, pc(&k), w!("ToastEnabled"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut c_void), Some(&mut cb));
-        }
-        v != 0
-    }, |on| {
-        let v = on as u32;
-        let k = wz(KEY);
-        unsafe {
-            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, pc(&k), w!("ToastEnabled"), REG_DWORD.0, Some(&v as *const u32 as *const c_void), 4);
-        }
-    }, "Desligado, os aplicativos não mostram avisos (pode ser preciso reiniciar a sessão).")]));
-    p.groups.push(g(vec![uri("Notificações por Aplicativo", "ms-settings:notifications", 0xEA8F, C_RED)], "Notificações dos Aplicativos", ""));
+    p.groups.push(g0(vec![
+        toggle("Permitir notificações", || {
+            let (mut v, mut cb) = (1u32, 4u32);
+            let k = wz(KEY);
+            unsafe {
+                let _ = RegGetValueW(HKEY_CURRENT_USER, pc(&k), w!("ToastEnabled"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut c_void), Some(&mut cb));
+            }
+            v != 0
+        }, |on| {
+            let v = on as u32;
+            let k = wz(KEY);
+            unsafe {
+                let _ = RegSetKeyValueW(HKEY_CURRENT_USER, pc(&k), w!("ToastEnabled"), REG_DWORD.0, Some(&v as *const u32 as *const c_void), 4);
+            }
+        }, "Desligado, os aplicativos não mostram avisos (pode ser preciso reiniciar a sessão)."),
+        toggle("Sons de notificação", || notif::global_bool("NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND", true), |on| notif::set_global_bool("NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND", on), ""),
+        toggle("Mostrar notificações na tela de bloqueio", || notif::global_bool("NOC_GLOBAL_SETTING_ALLOW_TOASTS_ABOVE_LOCK", true), |on| notif::set_global_bool("NOC_GLOBAL_SETTING_ALLOW_TOASTS_ABOVE_LOCK", on), ""),
+        toggle("Mostrar lembretes e chamadas VoIP na tela de bloqueio", || notif::global_bool("NOC_GLOBAL_SETTING_ALLOW_CRITICAL_TOASTS_ABOVE_LOCK", true), |on| notif::set_global_bool("NOC_GLOBAL_SETTING_ALLOW_CRITICAL_TOASTS_ABOVE_LOCK", on), ""),
+    ]));
+    let count = notif::app_count();
+    let count_txt = if count == 0 { String::new() } else { count.to_string() };
+    p.groups.push(g(vec![link_v(notif::APPS_TITLE, || push(notif::APPS_TITLE, Rc::new(notif::apps)), 0xEA8F, C_RED, move || count_txt.clone())], "Notificações dos Aplicativos", "Toque em um aplicativo para ajustar banners, som e prioridade."));
     // banners e Central de Notificações do WacOS (notificacoes.cpp)
-    let dur = def(slider("Tempo do banner na tela", 2.0, 30.0, || num_setting("notif_duracao", 5.0), set_num("notif_duracao"), "2 s", "30 s"), 5.0);
+    let mut dur = def(slider("Tempo do banner na tela", 2.0, 30.0, || num_setting("notif_duracao", 5.0), set_num("notif_duracao"), "2 s", "30 s"), 5.0);
+    let dur_get = dur.get_f.clone().unwrap();
+    dur.value = Some(Rc::new(move || format!("{:.0} s", dur_get())));
     p.groups.push(g(vec![
         flag("Banners do Mac", "banners_mac", "1", "Os avisos dos aplicativos aparecem no canto de cima, no visual do Mac."),
         dur,
         flag("Calendário na Central de Notificações", "central_calendario", "1", ""),
         flag("Relógio na Central de Notificações", "central_relogio", "1", ""),
     ], "Central de Notificações", ""));
+    p.groups.push(g(vec![
+        toggle("Não Incomodar", notif::dnd_on, notif::set_dnd, ""),
+        link("Regras automáticas", || push("Regras automáticas", Rc::new(notif::regras)), 0, 0),
+        link("Abrir Foco", || push("Foco", Rc::new(foco)), 0xE708, C_INDIGO),
+        uri("Notificações Prioritárias", "ms-settings:notifications", 0, 0),
+    ], "Foco", ""));
+    p.groups.push(g(vec![uri("Mais Ajustes de Notificação…", "ms-settings:notifications", 0, 0)], "", ""));
     p
 }
 
