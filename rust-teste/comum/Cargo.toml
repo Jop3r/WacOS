@@ -28,6 +28,7 @@ features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",
     "Win32_Devices_Display",
+    "Win32_UI_ColorSystem",
     "Win32_Devices_FunctionDiscovery",
     "Win32_NetworkManagement_WiFi",
     "Win32_NetworkManagement_NetManagement",

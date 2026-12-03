@@ -12,6 +12,9 @@ mod modelo;
 mod paginas;
 mod paginas2;
 mod paginas3;
+mod display_windows;
+mod display_extras;
+mod displays;
 mod sistema;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -215,7 +218,6 @@ struct App {
     barra_pega: f32,
     tile_bare: bool,
     foto: Option<(f32, f32)>,
-    last_anim: u32,
 }
 static A: Global<Option<App>> = Global::new(None);
 fn a() -> &'static mut App {
@@ -407,6 +409,7 @@ pub fn push(title: &str, b: Builder) {
     a().hist.truncate(at + 1);
     a().hist.push(e);
     a().hist_at += 1;
+    a().toggle_anim.clear();
     a().page = b();
     a().page.title = title.into();
     a().scroll = 0.0;
@@ -419,19 +422,35 @@ pub fn select_side_id(id: &str) {
         select_side(i as usize);
     }
 }
+/// marca um título que vem do Windows (nome de aplicativo) e não é chave de idioma
+const RAW_TITLE: char = '\u{1}';
+/// traduz, mas respeita o marcador: nomes de aplicativos são desenhados como vieram
+fn localized(s: &str) -> String {
+    match s.strip_prefix(RAW_TITLE) {
+        Some(raw) => raw.to_string(),
+        None => tr(s),
+    }
+}
 /// todo texto das páginas passa por aqui: o idioma (Geral > Idioma) se aplica no desenho
 pub fn text(c: &Ctx, s: &str, r: RectF, tf: &IDWriteTextFormat, cor: Cor) {
     if s.is_empty() {
         return;
     }
+    text_raw(c, &localized(s), r, tf, cor);
+}
+/// texto que NUNCA passa pelo idioma (nomes de aplicativos vindos do Windows)
+pub fn text_raw(c: &Ctx, s: &str, r: RectF, tf: &IDWriteTextFormat, cor: Cor) {
+    if s.is_empty() {
+        return;
+    }
     unsafe {
         c.br.SetColor(&cor);
-        c.rt.DrawText(&w(&tr(s)), tf, &r, &c.br, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
+        c.rt.DrawText(&w(s), tf, &r, &c.br, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
     }
 }
 pub fn text_width(s: &str, tf: &IDWriteTextFormat) -> f32 {
     unsafe {
-        let Ok(l) = dw().CreateTextLayout(&w(&tr(s)), tf, 4000.0, 100.0) else { return 0.0 };
+        let Ok(l) = dw().CreateTextLayout(&w(&localized(s)), tf, 4000.0, 100.0) else { return 0.0 };
         let mut m = DWRITE_TEXT_METRICS::default();
         let _ = l.GetMetrics(&mut m);
         m.widthIncludingTrailingWhitespace
@@ -439,7 +458,7 @@ pub fn text_width(s: &str, tf: &IDWriteTextFormat) -> f32 {
 }
 fn text_height(s: &str, tf: &IDWriteTextFormat, width: f32) -> f32 {
     unsafe {
-        let Ok(l) = dw().CreateTextLayout(&w(&tr(s)), tf, width.max(10.0), 4000.0) else { return 0.0 };
+        let Ok(l) = dw().CreateTextLayout(&w(&localized(s)), tf, width.max(10.0), 4000.0) else { return 0.0 };
         let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         let mut m = DWRITE_TEXT_METRICS::default();
         let _ = l.GetMetrics(&mut m);
@@ -895,6 +914,12 @@ fn rolo_px() -> f32 {
 }
 
 // ================= Navegação
+fn on_displays_page() -> bool {
+    a().hist.get(a().hist_at as usize)
+        .and_then(|entry| sidebar_items().get(entry.side as usize))
+        .is_some_and(|item| item.id == "telas")
+}
+
 fn show_page() {
     if a().hist_at < 0 {
         return;
@@ -910,6 +935,9 @@ fn show_page() {
         Some((t, b)) => (b.clone(), t.clone()),
     };
     let mut p = b();
+    if a().page.title != t {
+        a().toggle_anim.clear();
+    }
     p.title = t;
     a().page = p;
 }
@@ -972,7 +1000,7 @@ fn texto_do_painel(i: usize) -> String {
         }
         t.push(' ');
         t.push_str(s);
-        let tr_ = tr(s);
+        let tr_ = localized(s);
         if tr_ != s {
             t.push(' ');
             t.push_str(&tr_);
@@ -1330,7 +1358,9 @@ fn draw_row(c: &Ctx, r: &Row, rr_: RectF, gi: usize, ri: usize) {
     if r.icon != 0 {
         let cy = if r.detail.is_empty() { (rr_.top + rr_.bottom) / 2.0 } else { rr_.top + 21.0 };
         let sym = symbol_for(&r.label);
-        if a().tahoe && setting("estilo_icones", "padrao") == "transparente" {
+        if let Some(draw) = &r.icon_draw {
+            draw(c, rf(x, cy - 11.0, x + 22.0, cy + 11.0));
+        } else if a().tahoe && setting("estilo_icones", "padrao") == "transparente" {
             tile_clear(c, rf(x, cy - 11.0, x + 22.0, cy + 11.0), r.icon, &sym);
         } else {
             tile_any(c, rf(x, cy - 11.0, x + 22.0, cy + 11.0), r.icon, r.icon_color, &sym);
@@ -1809,7 +1839,7 @@ fn leo_row(c: &Ctx, r: &Row, rr_: RectF, x0: f32, col_x: f32, gi: usize, ri: usi
     let cy = rr_.top + 13.0;
     let right_label = || {
         if !r.label.is_empty() {
-            leo_text(c, &format!("{}:", tr(&r.label)), rf(x0, cy - 10.0, col_x - 6.0, cy + 10.0), &lf_r, ink, false);
+            leo_text(c, &format!("{}:", localized(&r.label)), rf(x0, cy - 10.0, col_x - 6.0, cy + 10.0), &lf_r, ink, false);
         }
     };
     let detail = |dx: f32| {
@@ -1831,7 +1861,7 @@ fn leo_row(c: &Ctx, r: &Row, rr_: RectF, x0: f32, col_x: f32, gi: usize, ri: usi
                     line(c, col_x + 3.2, cy + 0.2, col_x + 6.0, cy + 3.5, 2.0);
                     line(c, col_x + 6.0, cy + 3.5, col_x + 11.5, cy - 4.2, 2.0);
                 }
-                leo_text(c, &tr(&r.label), rf(col_x + 20.0, cy - 10.0, rr_.right, cy + 10.0), &lf, ink, false);
+                leo_text(c, &localized(&r.label), rf(col_x + 20.0, cy - 10.0, rr_.right, cy + 10.0), &lf, ink, false);
                 detail(col_x + 20.0);
                 a().hits.push(hit(H::Toggle, rf(col_x - 4.0, rr_.top, rr_.right.min(col_x + 30.0 + text_width(&r.label, &lf)), rr_.top + 26.0), gi_, ri_));
             }
@@ -1863,7 +1893,7 @@ fn leo_row(c: &Ctx, r: &Row, rr_: RectF, x0: f32, col_x: f32, gi: usize, ri: usi
             }
             Kind::Link => {
                 // abre um painel/folha: botão "Nome…"
-                let t = format!("{}…", tr(&r.label));
+                let t = format!("{}…", localized(&r.label));
                 let w_ = (text_width(&t, &lf_t) + 30.0).max(80.0);
                 let b = rf(col_x, cy - 10.0, col_x + w_, cy + 10.0);
                 leo_pill(c, b, &t, r.enabled, false);
@@ -2369,11 +2399,7 @@ fn render_pagina(rt: &ID2D1RenderTarget) {
             comum::tahoe::window_rim(rt, &br, sw, sh, win_r, dark);
         }
     }
-    if !a().toggle_anim.is_empty() && !a().hwnd.0.is_null() {
-        unsafe {
-            SetTimer(a().hwnd, T_ANIM, 15, None);
-        }
-    }
+
 }
 /// a janela desenhada pela Composição (finder/gfx.cpp), com o vidro, o canto contínuo e as bordas de rolagem do Tahoe
 static GFX: Global<Option<comum::tahoe::Gfx>> = Global::new(None);
@@ -2490,7 +2516,7 @@ fn open_popup(h: &Hit) {
                 Some(x) => (x, true),
                 None => (o.as_str(), false),
             };
-            Item::new(tr(l), i as i32 + 1).checked(i as i32 == cur).disabled(dis)
+            Item::new(localized(l), i as i32 + 1).checked(i as i32 == cur).disabled(dis)
         })
         .collect();
     let p = app2d::to_screen(a().hwnd, (h.r.left * a().scale) as i32, (h.r.bottom * a().scale) as i32);
@@ -2579,6 +2605,7 @@ fn click(p: Ponto) {
             let nv = !r.get.as_ref().map(|g| g()).unwrap_or(false);
             let key = row_key(h.a as usize, h.b as usize);
             a().toggle_anim.insert(key, (unsafe { GetTickCount() }, nv));
+            unsafe { SetTimer(a().hwnd, T_ANIM, 15, None); }
             set(nv);
             show_page();
         }
@@ -2925,6 +2952,11 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 invalidate();
             }
             WM_WINDOWPOSCHANGED => sombra_update(),
+            WM_DISPLAYCHANGE => {
+                if on_displays_page() {
+                    rebuild();
+                }
+            }
             WM_SETTINGCHANGE => {
                 if l.0 != 0 && from_w(std::slice::from_raw_parts(l.0 as *const u16, 64)).eq_ignore_ascii_case("ImmersiveColorSet") {
                     a().dark = read_dark();
@@ -3020,7 +3052,9 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     SLIDE.get().0 = false;
                     flush_slide();
                     let _ = ReleaseCapture();
-                    show_page();
+                    if !on_displays_page() {
+                        show_page();
+                    }
                     invalidate();
                 }
                 return LRESULT(0);
@@ -3056,6 +3090,9 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         let _ = BringWindowToTop(h);
                     }
                     T_REFRESH => {
+                        if on_displays_page() {
+                            return LRESULT(0);
+                        }
                         load_settings();
                         if reload_theme() {
                             invalidate();
@@ -3077,6 +3114,10 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         thread_local!(static ULT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
                         let agora = std::time::Instant::now();
                         let dt = ULT.with(|u| u.replace(Some(agora))).map(|t| agora.duration_since(t).as_secs_f64() * 1000.0).unwrap_or(15.0).clamp(1.0, 60.0);
+                        let now = GetTickCount();
+                        let duration = if a().tahoe { 450 } else { 160 };
+                        let had_toggles = !a().toggle_anim.is_empty();
+                        a().toggle_anim.retain(|_, (started, _)| now.wrapping_sub(*started) < duration);
                         let diff = a().scroll_target - a().scroll;
                         if diff.abs() < 0.5 {
                             a().scroll = a().scroll_target;
@@ -3089,7 +3130,9 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         if a().scroll == a().scroll_target && a().toggle_anim.is_empty() {
                             let _ = KillTimer(h, T_ANIM);
                         }
-                        invalidate();
+                        if diff != 0.0 || had_toggles {
+                            invalidate();
+                        }
                     }
                     T_CARET => {
                         if !a().search_focus && !a().sheet.open {
@@ -3255,6 +3298,8 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             WM_DESTROY => {
+                RELOGIO.store(false, Ordering::SeqCst);
+                displays::close_identify_overlays();
                 if let Some(sh) = SOMBRA.get().as_mut() {
                     sh.destroy();
                 }
@@ -3450,7 +3495,6 @@ fn main() {
         barra_pega: -1.0,
         tile_bare: false,
         foto: foto_dir.as_ref().map(|_| foto_size),
-        last_anim: 0,
     });
     a().dark = read_dark();
     if let Some(l) = SETTINGS.get().get("idioma").cloned() {

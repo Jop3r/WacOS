@@ -11,7 +11,6 @@ use comum::windows::core::*;
 use comum::windows::Devices::Radios as wdr;
 use comum::windows::Foundation::TypedEventHandler;
 use comum::windows::Win32::Devices::Bluetooth::*;
-use comum::windows::Win32::Devices::Display::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Gdi::*;
 use comum::windows::Win32::Graphics::Printing::*;
@@ -586,70 +585,7 @@ pub fn has_battery() -> Option<(i32, bool)> {
     Some((s.BatteryLifePercent as i32, s.BatteryFlag & 8 != 0))
 }
 
-// ================= Telas (brilho por DDC/CI: lento, em segundo plano)
-static BRIGHT: AtomicI32 = AtomicI32::new(-2000); // milésimos; -2000 = ainda não lido, -1000 = não aceita
-static BRIGHT_WANT: AtomicI32 = AtomicI32::new(-1);
-static BRIGHT_BUSY: AtomicBool = AtomicBool::new(false);
-fn with_monitor(f: impl FnOnce(HANDLE)) {
-    unsafe {
-        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut n = 0u32;
-        if GetNumberOfPhysicalMonitorsFromHMONITOR(mon, &mut n).is_err() || n == 0 {
-            return;
-        }
-        let mut pm = vec![PHYSICAL_MONITOR::default(); n as usize];
-        if GetPhysicalMonitorsFromHMONITOR(mon, &mut pm).is_err() {
-            return;
-        }
-        f(pm[0].hPhysicalMonitor);
-        let _ = DestroyPhysicalMonitors(&pm);
-    }
-}
-/// -1 se o monitor não aceita (DDC/CI)
-pub fn brightness() -> f32 {
-    if BRIGHT.load(Ordering::Relaxed) == -2000 {
-        BRIGHT.store(-1000, Ordering::Relaxed);
-        std::thread::spawn(|| {
-            with_monitor(|h| unsafe {
-                let (mut mn, mut cur, mut mx) = (0u32, 0u32, 100u32);
-                if GetMonitorBrightness(h, &mut mn, &mut cur, &mut mx) != 0 && mx > mn {
-                    BRIGHT.store(((cur - mn) as f32 / (mx - mn) as f32 * 1000.0) as i32, Ordering::Relaxed);
-                }
-            });
-            if BRIGHT.load(Ordering::Relaxed) >= 0 {
-                crate::rebuild();
-            }
-        });
-    }
-    let b = BRIGHT.load(Ordering::Relaxed);
-    if b < 0 {
-        -1.0
-    } else {
-        b as f32 / 1000.0
-    }
-}
-pub fn set_brightness(v: f32) {
-    let v = v.clamp(0.0, 1.0);
-    BRIGHT.store((v * 1000.0) as i32, Ordering::Relaxed);
-    BRIGHT_WANT.store((v * 1000.0) as i32, Ordering::Relaxed);
-    if !BRIGHT_BUSY.swap(true, Ordering::Relaxed) {
-        std::thread::spawn(|| {
-            loop {
-                let v = BRIGHT_WANT.swap(-1, Ordering::Relaxed);
-                if v < 0 {
-                    break;
-                }
-                with_monitor(|h| unsafe {
-                    let (mut mn, mut cur, mut mx) = (0u32, 0u32, 100u32);
-                    if GetMonitorBrightness(h, &mut mn, &mut cur, &mut mx) != 0 {
-                        SetMonitorBrightness(h, mn + ((v as f32 / 1000.0) * (mx - mn) as f32).round() as u32);
-                    }
-                });
-            }
-            BRIGHT_BUSY.store(false, Ordering::Relaxed);
-        });
-    }
-}
+// ================= Telas
 #[derive(Clone, Copy, PartialEq)]
 pub struct Mode {
     pub w: i32,
@@ -657,24 +593,6 @@ pub struct Mode {
 }
 fn devmode() -> DEVMODEW {
     DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() }
-}
-pub fn resolutions() -> Vec<Mode> {
-    let mut r: Vec<Mode> = Vec::new();
-    let mut dm = devmode();
-    let mut i = 0;
-    while unsafe { EnumDisplaySettingsW(PCWSTR::null(), ENUM_DISPLAY_SETTINGS_MODE(i), &mut dm) }.as_bool() {
-        i += 1;
-        if dm.dmBitsPerPel != 32 {
-            continue;
-        }
-        let m = Mode { w: dm.dmPelsWidth as i32, h: dm.dmPelsHeight as i32 };
-        if m.w < 1024 || r.contains(&m) {
-            continue;
-        }
-        r.push(m);
-    }
-    r.sort_by(|a, b| if a.w != b.w { b.w.cmp(&a.w) } else { b.h.cmp(&a.h) });
-    r
 }
 fn current_dm() -> DEVMODEW {
     let mut dm = devmode();
@@ -687,41 +605,6 @@ pub fn current_resolution() -> Mode {
     let dm = current_dm();
     Mode { w: dm.dmPelsWidth as i32, h: dm.dmPelsHeight as i32 }
 }
-pub fn set_resolution(m: Mode) -> bool {
-    let mut dm = current_dm();
-    dm.dmPelsWidth = m.w as u32;
-    dm.dmPelsHeight = m.h as u32;
-    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
-    unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), Some(&dm), None, CDS_UPDATEREGISTRY, None) == DISP_CHANGE_SUCCESSFUL }
-}
-pub fn refresh_rate() -> i32 {
-    current_dm().dmDisplayFrequency as i32
-}
-pub fn refresh_rates() -> Vec<i32> {
-    let cur = current_resolution();
-    let mut r = Vec::new();
-    let mut dm = devmode();
-    let mut i = 0;
-    while unsafe { EnumDisplaySettingsW(PCWSTR::null(), ENUM_DISPLAY_SETTINGS_MODE(i), &mut dm) }.as_bool() {
-        i += 1;
-        let f = dm.dmDisplayFrequency as i32;
-        if dm.dmPelsWidth as i32 == cur.w && dm.dmPelsHeight as i32 == cur.h && dm.dmBitsPerPel == 32 && f > 1 && !r.contains(&f) {
-            r.push(f);
-        }
-    }
-    r.sort_by(|a, b| b.cmp(a));
-    r
-}
-pub fn set_refresh_rate(hz: i32) -> bool {
-    let mut dm = current_dm();
-    dm.dmDisplayFrequency = hz as u32;
-    dm.dmFields = DM_DISPLAYFREQUENCY;
-    unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), Some(&dm), None, CDS_UPDATEREGISTRY, None) == DISP_CHANGE_SUCCESSFUL }
-}
-pub fn scale_factor() -> f32 {
-    unsafe { comum::windows::Win32::UI::HiDpi::GetDpiForSystem() as f32 / 96.0 }
-}
-
 // ================= Imagem de fundo
 fn desktop_wallpaper() -> Option<IDesktopWallpaper> {
     unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL).ok() }
